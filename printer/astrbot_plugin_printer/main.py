@@ -15,7 +15,7 @@ AstrBot 打印插件
 import time
 
 from astrbot.api import logger
-from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event import AstrMessageEvent, MessageEventResult, filter
 from astrbot.api.star import Context, Star
 
 from .cache_manager import CacheManager
@@ -231,7 +231,7 @@ class PrinterPlugin(Star):
     # ========== LLM 工具 ==========
 
     @filter.llm_tool(name="list_print_cache")
-    async def list_print_cache(self, event: AstrMessageEvent) -> filter.MessageEventResult:
+    async def list_print_cache(self, event: AstrMessageEvent) -> MessageEventResult:
         """列出当前会话中缓存待打印的图片和文档。当用户说"打印"但不确定有哪些可打印资源时调用此工具查看列表。"""
         cache_key = self._get_cache_key(event)
         messages = self.cache_manager.load_cache(cache_key)
@@ -246,7 +246,7 @@ class PrinterPlugin(Star):
         yield event.plain_result(self._build_print_list_message(messages))
 
     @filter.llm_tool(name="print_from_cache")
-    async def print_from_cache(self, event: AstrMessageEvent, index: str) -> filter.MessageEventResult:
+    async def print_from_cache(self, event: AstrMessageEvent, index: str) -> MessageEventResult:
         """从打印缓存中选取资源进行打印。会先向用户发送算术验证码，验证通过后才执行打印。
 
         Args:
