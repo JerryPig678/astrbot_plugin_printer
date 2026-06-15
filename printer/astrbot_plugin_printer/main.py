@@ -230,9 +230,16 @@ class PrinterPlugin(Star):
 
     # ========== LLM 工具 ==========
 
+    def _unwrap_llm_event(self, ctx: any) -> AstrMessageEvent:
+        """从 LLM 工具的 ContextWrapper 中取出真实 AstrMessageEvent"""
+        if hasattr(ctx, "context") and hasattr(ctx.context, "event"):
+            return ctx.context.event
+        return ctx
+
     @filter.llm_tool(name="list_print_cache")
     async def list_print_cache(self, event: AstrMessageEvent) -> MessageEventResult:
         """列出当前会话中缓存待打印的图片和文档。当用户说"打印"但不确定有哪些可打印资源时调用此工具查看列表。"""
+        event = self._unwrap_llm_event(event)
         cache_key = self._get_cache_key(event)
         messages = self.cache_manager.load_cache(cache_key)
 
@@ -252,6 +259,7 @@ class PrinterPlugin(Star):
         Args:
             index(string): 要打印的资源序号，如 "1"、"2"，或 "all" 打印全部。序号从 list_print_cache 返回的列表中获得。
         """
+        event = self._unwrap_llm_event(event)
         if not self.config.enabled:
             yield event.plain_result("打印功能已禁用。")
             return
