@@ -1,0 +1,117 @@
+{
+  "server_url": {
+    "description": "后端打印服务地址",
+    "type": "string",
+    "default": "http://127.0.0.1:3000",
+    "hint": "打印后端 API 服务的完整地址"
+  },
+  "enabled": {
+    "description": "是否启用打印功能",
+    "type": "bool",
+    "default": true
+  },
+  "auto_print": {
+    "description": "是否自动打印",
+    "type": "bool",
+    "default": false,
+    "hint": "收到包含图片的消息自动打印"
+  },
+  "print_command": {
+    "description": "触发打印的命令",
+    "type": "string",
+    "default": "打印"
+  },
+  "default_printer": {
+    "description": "默认打印机名称",
+    "type": "string",
+    "default": "",
+    "hint": "留空使用系统默认打印机"
+  },
+  "allowed_users": {
+    "description": "允许打印的用户 ID 列表",
+    "type": "list",
+    "default": [],
+    "hint": "留空则所有人可用，多个用户用逗号分隔"
+  },
+  "allowed_groups": {
+    "description": "允许打印的群号列表",
+    "type": "list",
+    "default": [],
+    "hint": "留空则所有群可用，多个群号用逗号分隔"
+  },
+  "target_groups": {
+    "description": "监听的群号列表",
+    "type": "list",
+    "default": [],
+    "hint": "留空则监听所有群"
+  },
+  "copies": {
+    "description": "打印份数",
+    "type": "int",
+    "default": 1,
+    "hint": "范围 1-10"
+  },
+  "color": {
+    "description": "是否彩色打印",
+    "type": "bool",
+    "default": true
+  },
+  "max_file_size": {
+    "description": "最大文件大小限制 (MB)",
+    "type": "int",
+    "default": 10,
+    "hint": "范围 1-50"
+  },
+  "notify_on_success": {
+    "description": "打印成功时是否通知用户",
+    "type": "bool",
+    "default": true
+  },
+  "notify_on_failure": {
+    "description": "打印失败时是否通知用户",
+    "type": "bool",
+    "default": true
+  },
+  "cache_timeout": {
+    "description": "图片缓存时间 (秒)",
+    "type": "int",
+    "default": 300,
+    "hint": "默认 300 秒 (5分钟)"
+  },
+  "duplex_mode": {
+    "description": "双面打印模式",
+    "type": "bool",
+    "default": true,
+    "hint": "PDF 文件自动分离奇偶页"
+  },
+  "onebot_http_url": {
+    "description": "OneBot HTTP 服务地址",
+    "type": "string",
+    "default": "http://127.0.0.1:3001",
+    "hint": "用于获取群文件 URL"
+  },
+  "onebot_token": {
+    "description": "OneBot access token",
+    "type": "string",
+    "default": "",
+    "hint": "如果配置了 access_token 则填写"
+  },
+  "bot_id": {
+    "description": "机器人的 QQ 号",
+    "type": "string",
+    "default": "",
+    "hint": "用于区分多机器人场景"
+  },
+  "verification_enabled": {
+    "description": "LLM 打印时是否启用算术验证",
+    "type": "bool",
+    "default": true,
+    "hint": "大模型触发打印时需要算术验证码确认"
+  },
+  "verification_timeout": {
+    "description": "算术验证超时时间 (秒)",
+    "type": "int",
+    "default": 120,
+    "hint": "默认 120 秒 (2分钟)，超时后打印请求自动取消"
+  }
+}
