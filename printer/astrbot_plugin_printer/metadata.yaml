@@ -2,7 +2,7 @@ name: astrbot_plugin_printer
 display_name: 打印插件
 desc: 支持通过 QQ 机器人远程打印图片和文档，支持 PDF 双面打印
 author: 
-version: 1.0.0
+version: 1.0.1
 support_platforms:
   - aiocqhttp
   - weixin_oc
