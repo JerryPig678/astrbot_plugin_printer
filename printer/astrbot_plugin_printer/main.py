@@ -3,14 +3,15 @@ AstrBot 打印插件
 支持通过 QQ 机器人远程打印图片和文档，支持 PDF 双面打印
 
 功能说明:
-1. 监听群消息中的图片和文件
-2. 自动识别消息中的图片和文件元素
-3. 提取资源 URL 并发送到后端打印服务
-4. 支持命令触发打印
-5. 支持自动打印模式
+1. 监听群聊/私聊消息中的图片和文件，静默缓存
+2. 用户发"打印"指令查看缓存列表
+3. 用户发"确认打印 N"指令执行打印
+4. LLM 可通过 list_print_cache / print_from_cache 工具触发打印
+5. LLM 触发打印需算术验证码确认（2分钟超时/3次尝试）
 6. 支持 PDF 双面打印 (自动分离奇偶页)
-7. 提供权限控制 (用户/群组白名单)
-8. 缓存机制 (5分钟内可重复打印)
+7. 支持多平台: aiocqhttp (OneBot QQ) + weixin_oc (微信个人号)
+8. 权限控制 (用户/群组白名单)
+9. 缓存机制 (5分钟内可重复打印)
 """
 import time
 
@@ -471,7 +472,7 @@ class PrinterPlugin(Star):
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_message(self, event: AstrMessageEvent):
-        """监听群聊和私聊消息，自动缓存图片/文件"""
+        """监听群聊和私聊消息，静默缓存图片/文件（不自动打印）"""
         if not self.config.enabled:
             return
 
@@ -498,28 +499,6 @@ class PrinterPlugin(Star):
             )
             self.cache_manager.add_message(cache_key, cached_message)
             logger.info(f"[打印机] 缓存 {len(resources)} 个资源, 发送者: {cached_message.username}")
-
-            if self.config.auto_print and self._check_permission(event):
-                print_options = PrintOptions(
-                    printer_name=self.config.default_printer or None,
-                    copies=self.config.copies,
-                    color=self.config.color
-                )
-                sender = PrintSender(
-                    user_id=event.get_sender_id(),
-                    nickname=event.get_sender_name(),
-                    platform="aiocqhttp",
-                    group_id=event.get_group_id()
-                )
-
-                for resource in resources:
-                    logger.info(f"[自动打印] 处理: {resource.filename or resource.type.value}")
-                    response = await self.print_service.send_print_request(resource, sender, print_options)
-
-                    if response.success:
-                        logger.info(f"[自动打印] 成功: {response.job_id}")
-                    else:
-                        logger.error(f"[自动打印] 失败: {response.message}")
 
     @filter.command("打印")
     async def print_cmd(self, event: AstrMessageEvent):
