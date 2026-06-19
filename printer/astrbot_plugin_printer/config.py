@@ -111,6 +111,7 @@ class PrinterConfig:
     bot_id: str = ""
     verification_enabled: bool = True
     verification_timeout: int = 120
+    verification_trust_window: int = 300
 
     @classmethod
     def from_dict(cls, config: dict) -> "PrinterConfig":
@@ -135,4 +136,5 @@ class PrinterConfig:
             bot_id=config.get("bot_id", ""),
             verification_enabled=config.get("verification_enabled", True),
             verification_timeout=config.get("verification_timeout", 120),
+            verification_trust_window=config.get("verification_trust_window", 300),
         )

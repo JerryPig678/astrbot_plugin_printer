@@ -44,7 +44,8 @@ class DuplexHandler:
     def __init__(self, server_url: str, timeout: int = 60):
         self.server_url = server_url.rstrip("/")
         self.timeout = timeout
-        self.sessions: dict[str, DuplexSession] = {}
+        self.sessions: dict[str, DuplexSession] = {}  # session_id → session
+        self._user_sessions: dict[str, str] = {}  # user_id → session_id (for manual flow)
 
     async def prepare_duplex(
         self,
@@ -143,18 +144,18 @@ class DuplexHandler:
             created_at=int(time.time() * 1000),
             step="waiting_even"
         )
-        self.sessions[user_id] = session
+        self.sessions[session_id] = session
         return session
 
-    def get_session(self, user_id: str) -> Optional[DuplexSession]:
-        return self.sessions.get(user_id)
+    def get_session(self, session_id: str) -> Optional[DuplexSession]:
+        return self.sessions.get(session_id)
 
-    def remove_session(self, user_id: str):
-        if user_id in self.sessions:
-            del self.sessions[user_id]
+    def remove_session(self, session_id: str):
+        if session_id in self.sessions:
+            del self.sessions[session_id]
 
-    def has_pending_session(self, user_id: str) -> bool:
-        session = self.sessions.get(user_id)
+    def has_pending_session(self, session_id: str) -> bool:
+        session = self.sessions.get(session_id)
         return session is not None and session.step == "waiting_even"
 
     async def handle_duplex_print(
@@ -205,8 +206,10 @@ class DuplexHandler:
 
         return True, "\n".join(lines)
 
-    async def continue_print(self, user_id: str, printer_name: Optional[str]) -> tuple[bool, str]:
-        session = self.get_session(user_id)
+    async def continue_print(
+        self, session_id: str, printer_name: Optional[str]
+    ) -> tuple[bool, str]:
+        session = self.get_session(session_id)
         if not session:
             return False, "没有待继续的双面打印任务。\n请先发送PDF文件并使用\"确认打印\"命令。"
 
@@ -216,7 +219,7 @@ class DuplexHandler:
         logger.info(f"[打印机] 继续打印偶数页: {session.filename}, sessionId: {session.session_id}")
 
         result = await self.print_even_pages(session.session_id, printer_name)
-        self.remove_session(user_id)
+        self.remove_session(session.session_id)
 
         if result.get("success"):
             return True, f"📄 \"{session.filename}\" 双面打印完成！\n   共 {session.total_pages} 页"

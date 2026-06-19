@@ -1,23 +1,37 @@
 """
 AstrBot 打印插件
-支持通过 QQ 机器人远程打印图片和文档，支持 PDF 双面打印
+支持通过 QQ/微信机器人远程打印图片和文档，支持 PDF 双面打印
 
 功能说明:
 1. 监听群聊/私聊消息中的图片和文件，静默缓存
 2. 用户发"打印"指令查看缓存列表
 3. 用户发"确认打印 N"指令执行打印
-4. LLM 可通过 list_print_cache / print_from_cache 工具触发打印
+4. LLM 可通过 list_print_cache / print_from_cache / continue_duplex_print 工具触发打印
 5. LLM 触发打印需算术验证码确认（2分钟超时/3次尝试）
 6. 支持 PDF 双面打印 (自动分离奇偶页)
 7. 支持多平台: aiocqhttp (OneBot QQ) + weixin_oc (微信个人号)
 8. 权限控制 (用户/群组白名单)
 9. 缓存机制 (5分钟内可重复打印)
 """
+import asyncio
 import time
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, MessageEventResult, filter
 from astrbot.api.star import Context, Star
+
+from .cache_manager import CacheManager
+from .config import (
+    CachedMessage,
+    ExtractedResource,
+    PrintOptions,
+    PrintResourceType,
+    PrintSender,
+    PrinterConfig,
+)
+from .duplex_handler import DuplexHandler
+from .print_service import OneBotFileService, PrintService
+from .verification import VerificationManager
 
 from .cache_manager import CacheManager
 from .config import (
@@ -259,52 +273,70 @@ class PrinterPlugin(Star):
     # ========== LLM 工具 ==========
 
     def _unwrap_llm_event(self, ctx: any) -> AstrMessageEvent:
-        """从 LLM 工具的 ContextWrapper 中取出真实 AstrMessageEvent"""
         if hasattr(ctx, "context") and hasattr(ctx.context, "event"):
             return ctx.context.event
         return ctx
 
+    async def _send_msg(self, event: AstrMessageEvent, text: str):
+        """主动发消息给当前会话（不依赖 yield）"""
+        from astrbot.api.event import MessageChain
+        umo = event.unified_msg_origin
+        chain = MessageChain().message(text)
+        await self.context.send_message(umo, chain)
+
+    # ── list_print_cache ──
+
     @filter.llm_tool(name="list_print_cache")
     async def list_print_cache(self, event: AstrMessageEvent) -> MessageEventResult:
-        """列出当前会话中缓存待打印的图片和文档。当用户说"打印"但不确定有哪些可打印资源时调用此工具查看列表。"""
+        """列出当前会话缓存待打印的图片/文档。返回结构化数据给大模型决策。"""
         event = self._unwrap_llm_event(event)
         cache_key = self._get_cache_key(event)
         messages = self.cache_manager.load_cache(cache_key)
 
         if not messages:
-            yield event.plain_result(
-                "📭 当前没有待打印的图片或文档。\n\n"
-                "请先在聊天中发送需要打印的图片或文件，然后再发起打印请求。"
-            )
-            return
+            return "当前没有待打印的图片或文档。请让用户先发送文件或图片。"
 
-        yield event.plain_result(self._build_print_list_message(messages))
+        lines = []
+        count = 0
+        for msg in messages:
+            for r in msg.resources:
+                count += 1
+                t = "图片" if r.type == PrintResourceType.IMAGE else "文档"
+                lines.append(
+                    f'{count}. [{t}] {r.filename or "未命名"}'
+                    f' (来自 {msg.username or "未知"})'
+                )
+
+        result = "\n".join(lines)
+        result += (
+            f"\n\n共 {count} 项。用户确认后，用 print_from_cache(index=\"N\") 打印。"
+        )
+        return result
+
+    # ── print_from_cache ──
 
     @filter.llm_tool(name="print_from_cache")
-    async def print_from_cache(self, event: AstrMessageEvent, index: str) -> MessageEventResult:
-        """从打印缓存中选取资源进行打印。会先向用户发送算术验证码，验证通过后才执行打印。
+    async def print_from_cache(
+        self, event: AstrMessageEvent, index: str
+    ) -> MessageEventResult:
+        """从缓存中选取资源打印。每个文件独立打印任务（PDF自动双面奇数页先打）。
 
         Args:
-            index(string): 要打印的资源序号，如 "1"、"2"，或 "all" 打印全部。序号从 list_print_cache 返回的列表中获得。
+            index(string): 序号如 "1"、"2"，或 "all" 打印全部（序号来自 list_print_cache）
         """
         event = self._unwrap_llm_event(event)
+
         if not self.config.enabled:
-            yield event.plain_result("打印功能已禁用。")
-            return
+            return "打印功能已禁用。"
 
         if not self._check_permission(event):
-            yield event.plain_result("你没有权限使用打印功能。")
-            return
+            return "用户没有打印权限。"
 
         cache_key = self._get_cache_key(event)
         messages = self.cache_manager.load_cache(cache_key)
 
         if not messages:
-            yield event.plain_result(
-                "📭 当前没有待打印的图片或文档。\n"
-                "请先在聊天中发送需要打印的图片或文件。"
-            )
-            return
+            return "当前没有待打印的图片或文档。请让用户先发送文件。"
 
         all_resources = self.cache_manager.get_all_resources(messages)
 
@@ -315,22 +347,25 @@ class PrinterPlugin(Star):
             try:
                 idx = int(index)
                 if idx < 1 or idx > len(all_resources):
-                    yield event.plain_result(
-                        f"⚠️ 无效的序号 {idx}，当前有 {len(all_resources)} 个资源（序号 1-{len(all_resources)}）。"
+                    return (
+                        f"无效序号 {idx}，范围 1-{len(all_resources)}。"
                     )
-                    return
                 to_print = [all_resources[idx - 1]]
             except ValueError:
-                yield event.plain_result(
-                    f"⚠️ 请输入有效的数字序号（1-{len(all_resources)}）或 \"all\"。\n\n"
-                    f"{self._build_print_list_message(messages)}"
+                return (
+                    f"无效序号 '{index}'，请输入数字 1-{len(all_resources)} 或 all。"
                 )
-                return
 
         session_key = self._get_session_key(event)
         user_id = event.get_sender_id()
 
-        if self.config.verification_enabled:
+        # 信任窗口
+        skip_verification = (
+            self.config.verification_enabled
+            and self.verification_mgr.is_trusted(session_key)
+        )
+
+        if self.config.verification_enabled and not skip_verification:
             resources_for_print = [item["resource"] for item in to_print]
             question = self.verification_mgr.create_verification(
                 session_key=session_key,
@@ -340,135 +375,161 @@ class PrinterPlugin(Star):
                 max_attempts=3,
             )
 
-            resource_desc = []
+            desc = []
             for item in to_print:
                 r = item["resource"]
-                type_icon = "📷" if r.type.value == "image" else "📄"
-                resource_desc.append(f"  {type_icon} {r.filename or '未命名'}")
+                icon = "📷" if r.type.value == "image" else "📄"
+                desc.append(f"  {icon} {r.filename or '未命名'}")
 
-            yield event.plain_result(
+            await self._send_msg(
+                event,
                 f"🔐 **打印验证**\n\n"
-                f"待打印内容:\n"
-                f"{chr(10).join(resource_desc)}\n\n"
+                f"待打印:\n{chr(10).join(desc)}\n\n"
                 f"请计算: {question}\n\n"
-                f"⏰ 请在 {self.config.verification_timeout // 60} 分钟内回答正确，超时将自动取消。"
+                f"⏰ {self.config.verification_timeout // 60} 分钟内回答，输入数字即可。"
             )
-        else:
-            yield event.plain_result("验证已关闭，请使用手动命令打印。")
 
-    # ========== 验证答案监听 ==========
+            # 轮询等待答案
+            deadline = time.time() + self.config.verification_timeout
+            while time.time() < deadline:
+                v = self.verification_mgr.get(session_key)
+                if v is None:
+                    return "验证会话异常消失，请重新发起打印。"
+                if v.status == "verified":
+                    break
+                if v.status == "failed":
+                    return f"验证失败（{v.max_attempts}次用尽），打印已取消。"
+                if v.status == "timeout":
+                    return "验证超时，打印已取消。"
+                await asyncio.sleep(1.0)
+
+            self.verification_mgr.grant_trust(
+                session_key, self.config.verification_trust_window
+            )
+
+        # ── 执行打印 ──
+        sender = PrintSender(
+            user_id=user_id,
+            nickname=event.get_sender_name(),
+            platform="aiocqhttp",
+            group_id=event.get_group_id(),
+        )
+        print_options = PrintOptions(
+            printer_name=self.config.default_printer or None,
+            copies=self.config.copies,
+            color=self.config.color,
+        )
+
+        results = []
+        printed_indices = set()
+        duplex_pending = []
+
+        for item in to_print:
+            resource = item["resource"]
+            msg_idx = item["message_index"]
+            printed_indices.add(msg_idx)
+
+            filename = resource.filename or "未命名"
+            ext = filename.lower().split(".")[-1] if "." in filename else ""
+            is_duplex_candidate = (
+                self.config.duplex_mode
+                and ext in ("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx")
+                and resource.type == PrintResourceType.FILE
+            )
+
+            if is_duplex_candidate:
+                sid = f"{user_id}_{int(time.time() * 1000)}"
+                success, message = await self.duplex_handler.handle_duplex_print(
+                    resource=resource,
+                    user_id=user_id,
+                    group_id=sender.group_id,
+                    printer_name=self.config.default_printer or None,
+                )
+                results.append(f"{'✅' if success else '❌'} {filename}: {message}")
+                if success:
+                    duplex_pending.append(sid)
+            else:
+                resp = await self.print_service.send_print_request(
+                    resource, sender, print_options
+                )
+                if resp.success:
+                    t = "📷" if resource.type == PrintResourceType.IMAGE else "📄"
+                    results.append(f"✅ {t} {filename} 已打印 job={resp.job_id}")
+                else:
+                    results.append(f"❌ {filename}: {resp.message}")
+
+        if printed_indices:
+            self.cache_manager.remove_messages(cache_key, printed_indices)
+
+        summary = "\n".join(results)
+        summary += f"\n\n共 {len(to_print)} 项。"
+        if duplex_pending:
+            summary += (
+                "\n⚠️ 以下文件双面打印奇数页已完成，需翻面后继续偶数页:\n"
+                + "\n".join(f"  session: {s}" for s in duplex_pending)
+                + "\n用户翻面后调用 continue_duplex_print。"
+            )
+        return summary
+
+    # ── continue_duplex_print ──
+
+    @filter.llm_tool(name="continue_duplex_print")
+    async def continue_duplex_print(self, event: AstrMessageEvent) -> MessageEventResult:
+        """继续双面打印的偶数页。用户确认翻面后调用，无需验证码。
+
+        前提：print_from_cache 已打过奇数页并提示了待续 session。
+        """
+        event = self._unwrap_llm_event(event)
+
+        if not self.config.enabled:
+            return "打印功能已禁用。"
+
+        user_id = event.get_sender_id()
+        # 找该用户最近的 waiting_even session
+        session_id = None
+        for sid, s in self.duplex_handler.sessions.items():
+            if s.user_id == user_id and s.step == "waiting_even":
+                session_id = sid
+                break
+
+        if not session_id:
+            return (
+                "当前没有待继续的双面打印任务。"
+                "请先通过 print_from_cache 打印 PDF/Office 文件。"
+            )
+
+        success, message = await self.duplex_handler.continue_print(
+            session_id=session_id,
+            printer_name=self.config.default_printer or None,
+        )
+        return message
+
+    # ========== 验证答案监听（瘦身版）==========
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_verification_answer(self, event: AstrMessageEvent):
-        """监听验证码回答，处理 LLM 触发的打印验证流程"""
+        """监听纯数字消息，匹配验证码。只标记 verified，不执行打印。"""
         session_key = self._get_session_key(event)
-
-        if not self.verification_mgr.has_pending(session_key):
+        v = self.verification_mgr.get_pending(session_key)
+        if v is None:
             return
 
         if event.get_sender_id() == event.get_self_id():
             return
 
-        message_text = event.message_str.strip() if event.message_str else ""
-
-        if not message_text:
+        text = event.message_str.strip() if event.message_str else ""
+        if not text:
             return
 
         try:
-            user_answer = int(message_text)
+            answer = int(text)
         except ValueError:
             return
 
-        # 在 check_answer 之前获取待打印资源（验证通过后会被删除）
-        pending_verification = self.verification_mgr.get_pending(session_key)
-        if not pending_verification:
-            return
-        pending_resources = pending_verification.resources
-
-        is_correct, msg = self.verification_mgr.check_answer(session_key, user_answer)
-
-        if not is_correct:
-            yield event.plain_result(msg)
-            return
-
-        # 验证通过，执行打印
-        if not pending_resources:
-            yield event.plain_result("✅ 验证通过！但未找到待打印资源，请重新发起。")
-            return
-
-        sender = PrintSender(
-            user_id=event.get_sender_id(),
-            nickname=event.get_sender_name(),
-            platform="aiocqhttp",
-            group_id=event.get_group_id()
+        _is_correct, msg, _status = self.verification_mgr.check_answer(
+            session_key, answer
         )
-        print_options = PrintOptions(
-            printer_name=self.config.default_printer or None,
-            copies=self.config.copies,
-            color=self.config.color
-        )
-
-        results = ["✅ 验证通过！🖨️ 打印结果:", ""]
-
-        for resource in pending_resources:
-            if isinstance(resource, dict):
-                resource_obj = resource.get("resource", resource)
-            else:
-                resource_obj = resource
-
-            if hasattr(resource_obj, "url"):
-                url = resource_obj.url
-                filename = resource_obj.filename
-                res_type = resource_obj.type
-            else:
-                url = resource_obj.get("url", "")
-                filename = resource_obj.get("filename", "未命名")
-                res_type = resource_obj.get("type", PrintResourceType.FILE)
-
-            logger.info(f"[打印机验证] 执行打印: {filename}")
-
-            ext = (filename or "").lower().split(".")[-1] if filename else ""
-            is_pdf = ext == "pdf"
-            is_office = ext in ("doc", "docx", "xls", "xlsx", "ppt", "pptx")
-            supports_duplex = is_pdf or is_office
-
-            if self.config.duplex_mode and supports_duplex and (
-                hasattr(res_type, "value") and res_type.value == "file"
-            ):
-                success, message = await self.duplex_handler.handle_duplex_print(
-                    resource=ExtractedResource(
-                        type=res_type if hasattr(res_type, "value") else PrintResourceType.FILE,
-                        url=url,
-                        filename=filename,
-                    ),
-                    user_id=sender.user_id,
-                    group_id=sender.group_id,
-                    printer_name=self.config.default_printer or None,
-                )
-                if success:
-                    results.append(f"✅ {message}")
-                else:
-                    results.append(f"❌ \"{filename or '未命名'}\" {message}")
-            else:
-                extracted = ExtractedResource(
-                    type=res_type if hasattr(res_type, "value") else PrintResourceType.FILE,
-                    url=url,
-                    filename=filename,
-                )
-                response = await self.print_service.send_print_request(
-                    extracted, sender, print_options
-                )
-                if response.success:
-                    type_text = "📷 图片" if (
-                        hasattr(res_type, "value") and res_type.value == "image"
-                    ) else "📄 文档"
-                    results.append(f"✅ {type_text} \"{filename or '未命名'}\" 已发送打印")
-                    results.append(f"   任务ID: {response.job_id}")
-                else:
-                    results.append(f"❌ \"{filename or '未命名'}\" 打印失败")
-                    results.append(f"   原因: {response.message}")
-
-        yield event.plain_result("\n".join(results))
+        yield event.plain_result(msg)
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_message(self, event: AstrMessageEvent):
@@ -617,14 +678,26 @@ class PrinterPlugin(Star):
         yield event.plain_result("\n".join(results))
 
     @filter.command("继续打印")
-    async def continue_print(self, event: AstrMessageEvent):
+    async def continue_print_cmd(self, event: AstrMessageEvent):
         """继续双面打印的偶数页"""
         if not self.config.enabled:
             yield event.plain_result("打印功能已禁用")
             return
 
+        user_id = event.get_sender_id()
+        session_id = self.duplex_handler._user_sessions.get(user_id)
+        if not session_id:
+            for sid, s in self.duplex_handler.sessions.items():
+                if s.user_id == user_id and s.step == "waiting_even":
+                    session_id = sid
+                    break
+
+        if not session_id:
+            yield event.plain_result("没有待继续的双面打印任务")
+            return
+
         success, message = await self.duplex_handler.continue_print(
-            user_id=event.get_sender_id(),
+            session_id=session_id,
             printer_name=self.config.default_printer or None
         )
 

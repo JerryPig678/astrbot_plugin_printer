@@ -113,5 +113,11 @@
     "type": "int",
     "default": 120,
     "hint": "默认 120 秒 (2分钟)，超时后打印请求自动取消"
+  },
+  "verification_trust_window": {
+    "description": "验证信任窗口 (秒)",
+    "type": "int",
+    "default": 300,
+    "hint": "默认 300 秒 (5分钟)，首次验证通过后此窗口内后续打印免验证"
   }
 }
