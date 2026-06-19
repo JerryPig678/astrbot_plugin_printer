@@ -83,7 +83,19 @@ class PrinterPlugin(Star):
             return resources
 
         for component in message_obj.message:
-            comp_type = type(component).__name__.lower()
+            # 优先取 type 属性（适配 weixin_oc 等平台），
+            # 再兜底用 Python 类名（如 aiocqhttp 的 Image/File 类）
+            raw_type = getattr(component, "type", None)
+            if isinstance(raw_type, str):
+                comp_type = raw_type.lower()
+            else:
+                comp_type = type(component).__name__.lower()
+
+            # 规范化类型名：处理枚举值 ComponentType.File 等情况
+            if "file" in comp_type:
+                comp_type = "file"
+            elif "image" in comp_type or "img" in comp_type:
+                comp_type = "image"
 
             if comp_type in ["image", "img"]:
                 url = None
@@ -128,10 +140,15 @@ class PrinterPlugin(Star):
                 file_id = None
                 busid = None
                 filename = None
+                local_path = None
 
                 if hasattr(component, "url") and component.url:
                     url = component.url
-                
+                if hasattr(component, "file") and component.file:
+                    local_path = component.file
+                if hasattr(component, "path") and component.path:
+                    local_path = local_path or component.path
+
                 if hasattr(component, "name") and component.name:
                     filename = component.name
                 elif hasattr(component, "file_name") and component.file_name:
@@ -149,6 +166,16 @@ class PrinterPlugin(Star):
                     resources.append(ExtractedResource(
                         type=PrintResourceType.FILE,
                         url=url,
+                        filename=filename
+                    ))
+                elif local_path:
+                    if not filename:
+                        import os as _os
+                        filename = _os.path.basename(local_path) or "文件"
+                    logger.info(f"[打印机] 发现本地文件: path={local_path}, filename={filename}")
+                    resources.append(ExtractedResource(
+                        type=PrintResourceType.FILE,
+                        url=local_path,
                         filename=filename
                     ))
                 elif file_id and event.get_group_id():
