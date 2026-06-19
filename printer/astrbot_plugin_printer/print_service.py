@@ -2,7 +2,10 @@
 打印服务模块
 负责与后端打印服务通信
 """
+import base64
 import json
+import mimetypes
+import os
 from typing import Optional
 
 import aiohttp
@@ -25,16 +28,56 @@ class PrintService:
         self.server_url = server_url.rstrip("/")
         self.timeout = timeout
 
+    def _resolve_url_to_printable(self, raw_url: str, filename: str = "") -> str:
+        """将本地文件路径转为 base64 data URI，URL 原样返回。
+
+        打印机后端仅接受 http(s)/data URI，weixin_oc 等平台
+        发来的文件是本地临时路径，需要编码后以 data URI 形式发送。
+        """
+        if not raw_url:
+            return raw_url
+        low = raw_url.lower()
+        if low.startswith(("http://", "https://", "data:")):
+            return raw_url
+
+        # 本地文件 → data URI
+        path = raw_url
+        if os.path.isfile(path):
+            try:
+                with open(path, "rb") as fh:
+                    b64 = base64.b64encode(fh.read()).decode("ascii")
+                mime = None
+                if filename:
+                    mime, _ = mimetypes.guess_type(filename)
+                if not mime:
+                    mime, _ = mimetypes.guess_type(path)
+                if not mime:
+                    mime = "application/octet-stream"
+                data_uri = f"data:{mime};base64,{b64}"
+                logger.info(
+                    f"[打印机] 本地文件转 data URI: path={path}, size={len(b64)//1000}KB"
+                )
+                return data_uri
+            except Exception as e:
+                logger.error(f"[打印机] 读取本地文件失败: {path}, {e}")
+                return raw_url
+        logger.warning(f"[打印机] 本地文件不存在: {path}")
+        return raw_url
+
     async def send_print_request(
         self,
         resource: ExtractedResource,
         sender: PrintSender,
         options: PrintOptions
     ) -> PrintResponse:
+        printable_url = self._resolve_url_to_printable(
+            resource.url, resource.filename or ""
+        )
+
         url = f"{self.server_url}/api/print"
         payload = {
             "type": resource.type.value,
-            "url": resource.url,
+            "url": printable_url,
             "filename": resource.filename,
             "mimeType": resource.mime_type,
             "sender": {

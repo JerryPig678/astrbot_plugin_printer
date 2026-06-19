@@ -2,6 +2,9 @@
 双面打印处理模块
 负责 PDF 双面打印的奇偶页分离处理
 """
+import base64
+import mimetypes
+import os
 from typing import Optional
 
 import aiohttp
@@ -9,6 +12,32 @@ import aiohttp
 from astrbot.api import logger
 
 from .config import DuplexSession, ExtractedResource, PrintOptions, PrintSender
+
+
+def _resolve_url_to_printable(raw_url: str, filename: str = "") -> str:
+    """将本地文件路径转为 base64 data URI，URL 原样返回。"""
+    if not raw_url:
+        return raw_url
+    low = raw_url.lower()
+    if low.startswith(("http://", "https://", "data:")):
+        return raw_url
+    path = raw_url
+    if os.path.isfile(path):
+        try:
+            with open(path, "rb") as fh:
+                b64 = base64.b64encode(fh.read()).decode("ascii")
+            mime = None
+            if filename:
+                mime, _ = mimetypes.guess_type(filename)
+            if not mime:
+                mime, _ = mimetypes.guess_type(path)
+            if not mime:
+                mime = "application/octet-stream"
+            return f"data:{mime};base64,{b64}"
+        except Exception as e:
+            logger.error(f"[打印机] 读取本地文件失败: {path}, {e}")
+            return raw_url
+    return raw_url
 
 
 class DuplexHandler:
@@ -24,7 +53,7 @@ class DuplexHandler:
     ) -> dict:
         url = f"{self.server_url}/api/duplex/prepare"
         payload = {
-            "url": resource.url,
+            "url": _resolve_url_to_printable(resource.url, resource.filename or ""),
             "filename": resource.filename,
             "mimeType": resource.mime_type,
             "sessionId": session_id
