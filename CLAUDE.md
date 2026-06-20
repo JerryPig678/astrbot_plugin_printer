@@ -24,15 +24,18 @@ print/
 AstrBot 插件以 zip 分发。**每次修改 `printer/astrbot_plugin_printer/` 下的代码后，自动重新打包：**
 
 ```bash
-# 从 printer/ 目录打包，排除 __pycache__
-cd printer && powershell -Command "
-  Remove-Item -Force '../astrbot_plugin_printer.zip' -ErrorAction SilentlyContinue
-  \$tmp = New-Item -ItemType Directory -Path ([System.IO.Path]::GetTempPath() + 'astrbot_pkg_' + (Get-Random))
-  \$dest = New-Item -ItemType Directory -Path \"\$tmp\\astrbot_plugin_printer\"
-  Copy-Item 'astrbot_plugin_printer\\*' \$dest -Recurse -Exclude '__pycache__'
-  Remove-Item -Recurse -Force \"\$dest\\__pycache__\" -ErrorAction SilentlyContinue
-  Compress-Archive -Path \"\$tmp\\astrbot_plugin_printer\" -DestinationPath '../astrbot_plugin_printer.zip' -Force
-  Remove-Item -Recurse -Force \$tmp
+# 从 printer/ 目录打包，排除 __pycache__，使用正斜杠保证 Linux 兼容
+cd printer && python -c "
+import zipfile, os
+zip_path = '../astrbot_plugin_printer.zip'
+src_dir = 'astrbot_plugin_printer'
+if os.path.exists(zip_path): os.remove(zip_path)
+with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+    for root, dirs, files in os.walk(src_dir):
+        dirs[:] = [d for d in dirs if d != '__pycache__']
+        for f in files:
+            fp = os.path.join(root, f)
+            zf.write(fp, fp.replace(os.sep, '/'))
 "
 ```
 
