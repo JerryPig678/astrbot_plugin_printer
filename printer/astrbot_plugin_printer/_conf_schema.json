@@ -31,13 +31,13 @@
     "description": "允许打印的用户 ID 列表",
     "type": "list",
     "default": [],
-    "hint": "留空则所有人可用，多个用户用逗号分隔"
+    "hint": "留空则所有人可用，多个用户用逗号分隔。QQ 填数字 QQ 号，微信填 wxid 或 OpenID（如 wxid_xxx 或 o9cq...@im.wechat），自动兼容平台后缀"
   },
   "allowed_groups": {
-    "description": "允许打印的群号列表",
+    "description": "允许打印的群号/群 ID 列表",
     "type": "list",
     "default": [],
-    "hint": "留空则所有群可用，多个群号用逗号分隔"
+    "hint": "留空则所有群可用，多个群号用逗号分隔。QQ 填数字群号，微信群填群 OpenID（如 12345@im.wechat），自动兼容平台后缀"
   },
   "target_groups": {
     "description": "监听的群号列表",

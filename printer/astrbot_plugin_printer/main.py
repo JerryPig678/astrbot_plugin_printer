@@ -33,19 +33,6 @@ from .duplex_handler import DuplexHandler
 from .print_service import OneBotFileService, PrintService
 from .verification import VerificationManager
 
-from .cache_manager import CacheManager
-from .config import (
-    CachedMessage,
-    ExtractedResource,
-    PrintOptions,
-    PrintResourceType,
-    PrintSender,
-    PrinterConfig,
-)
-from .duplex_handler import DuplexHandler
-from .print_service import OneBotFileService, PrintService
-from .verification import VerificationManager
-
 
 class PrinterPlugin(Star):
     def __init__(self, context: Context, config: dict):
@@ -69,6 +56,16 @@ class PrinterPlugin(Star):
         logger.info(f"[打印机] 自动打印模式: {'开启' if self.config.auto_print else '关闭'}")
         logger.info(f"[打印机] 缓存目录: {self.cache_dir}")
 
+    @staticmethod
+    def _normalize_id(raw: str) -> str:
+        """规范化 ID：去空白、转小写、去 @im.wechat 等平台后缀。"""
+        if not raw:
+            return ""
+        s = raw.strip().lower()
+        if "@" in s:
+            s = s.split("@")[0]
+        return s
+
     def _check_permission(self, event: AstrMessageEvent) -> bool:
         if not self.config.allowed_users and not self.config.allowed_groups:
             return True
@@ -76,13 +73,27 @@ class PrinterPlugin(Star):
         user_id = event.get_sender_id()
         group_id = event.get_group_id()
 
+        # 先做精确匹配（向后兼容）
         if self.config.allowed_users and user_id in self.config.allowed_users:
             return True
 
         if self.config.allowed_groups and group_id in self.config.allowed_groups:
             return True
 
-        return bool(not self.config.allowed_users and not self.config.allowed_groups)
+        # 再做规范化模糊匹配（兼容微信 @im.wechat 等平台后缀）
+        if self.config.allowed_users and user_id:
+            norm_uid = self._normalize_id(user_id)
+            for cfg_id in self.config.allowed_users:
+                if self._normalize_id(cfg_id) == norm_uid:
+                    return True
+
+        if self.config.allowed_groups and group_id:
+            norm_gid = self._normalize_id(group_id)
+            for cfg_id in self.config.allowed_groups:
+                if self._normalize_id(cfg_id) == norm_gid:
+                    return True
+
+        return False
 
     def _check_target_group(self, event: AstrMessageEvent) -> bool:
         if not self.config.target_groups:
