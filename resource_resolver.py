@@ -6,6 +6,7 @@
 """
 import asyncio
 import base64
+import html
 import mimetypes
 import os
 import re
@@ -119,14 +120,14 @@ class ResourceResolver:
             if res:
                 return res
 
-        # 3. QQ 图片没有 URL 时，通过 OneBot get_image 换取本地文件或新 URL
-        if is_image:
+        # 3. OneBot(aiocqhttp) 的 QQ 图片没有 URL 时，通过 get_image 换取本地文件或新 URL
+        if is_image and self._is_onebot_platform(event):
             res = await self._resolve_via_get_image(component, event, raw_file, name_hint)
             if res:
                 return res
 
-        # 4. QQ 群文件没有 URL 时，通过 get_group_file_url 换取下载地址
-        if not is_image:
+        # 4. OneBot(aiocqhttp) 的 QQ 群文件没有 URL 时，通过 get_group_file_url 换取下载地址
+        if not is_image and self._is_onebot_platform(event):
             res = await self._resolve_group_file(component, event, name_hint)
             if res:
                 return res
@@ -157,6 +158,7 @@ class ResourceResolver:
         s = raw.strip()
         if not s:
             return None
+        s = html.unescape(s)
 
         low = s.lower()
 
@@ -183,7 +185,10 @@ class ResourceResolver:
                 return None
             return await self._from_bytes(data, name_hint, is_image, mime_hint)
 
-        if low.startswith(("http://", "https://")):
+        if low.startswith("//"):
+            s = f"https:{s}"
+
+        if low.startswith(("http://", "https://", "//")):
             return await self._download_url(s, name_hint, is_image)
 
         if low.startswith("file://"):
@@ -206,27 +211,59 @@ class ResourceResolver:
     async def _download_url(
         self, url: str, name_hint: Optional[str], is_image: bool
     ) -> Optional[ExtractedResource]:
-        headers = {
+        base_headers = {
             "User-Agent": (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
             ),
             "Accept": "*/*",
         }
+        referer = self._referer_for_url(url)
+        headers = dict(base_headers)
+        # 微信公众号图片（mmbiz.qpic.cn）通常需要 Referer，否则可能返回 403
+        if referer == "https://mp.weixin.qq.com/":
+            headers["Referer"] = referer
+
+        content_type = ""
+        data = None
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.get(
-                    url,
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=self.timeout),
-                ) as resp:
-                    if resp.status < 200 or resp.status >= 300:
-                        logger.warning(
-                            f"[打印机] 下载资源失败: HTTP {resp.status}, url={_brief(url)}"
-                        )
+                for attempt in range(2):
+                    try:
+                        async with session.get(
+                            url,
+                            headers=headers,
+                            timeout=aiohttp.ClientTimeout(total=self.timeout),
+                        ) as resp:
+                            status = resp.status
+                            if (
+                                status in (401, 403)
+                                and attempt == 0
+                                and referer
+                                and headers.get("Referer") != referer
+                            ):
+                                headers = dict(base_headers)
+                                headers["Referer"] = referer
+                                continue
+                            if status < 200 or status >= 300:
+                                logger.warning(
+                                    f"[打印机] 下载资源失败: HTTP {status}, url={_brief(url)}"
+                                )
+                                return None
+                            content_type = (
+                                (resp.headers.get("Content-Type") or "")
+                                .split(";")[0]
+                                .strip()
+                            )
+                            data = await resp.read()
+                            break
+                    except Exception as e:
+                        if attempt == 0 and referer and headers.get("Referer") != referer:
+                            headers = dict(base_headers)
+                            headers["Referer"] = referer
+                            continue
+                        logger.warning(f"[打印机] 下载资源异常: url={_brief(url)}, {e}")
                         return None
-                    content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
-                    data = await resp.read()
         except Exception as e:
             logger.warning(f"[打印机] 下载资源异常: url={_brief(url)}, {e}")
             return None
@@ -479,3 +516,25 @@ class ResourceResolver:
             return event.get_platform_name()
         except Exception:
             return "unknown"
+
+    @staticmethod
+    def _referer_for_url(url: str) -> Optional[str]:
+        try:
+            host = (urlparse(url).hostname or "").lower()
+        except Exception:
+            return None
+        if host.endswith("mmbiz.qpic.cn") or host.endswith("weixin.qq.com"):
+            return "https://mp.weixin.qq.com/"
+        if host.endswith("qq.com") or host.endswith("qq.com.cn"):
+            return "https://q.qq.com/"
+        return None
+
+    @classmethod
+    def _is_onebot_platform(cls, event) -> bool:
+        name = (cls._platform_name(event) or "").lower()
+        if "aiocqhttp" in name or "onebot" in name:
+            return True
+        if name in ("", "unknown"):
+            bot = getattr(event, "bot", None)
+            return callable(getattr(bot, "call_action", None))
+        return False

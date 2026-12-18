@@ -176,6 +176,13 @@ class PrinterPlugin(Star):
         lines.extend(["", "💡 发送 \"确认打印 序号\" 打印指定图片/文档", "💡 发送 \"确认打印 all\" 打印全部"])
         return "\n".join(lines)
 
+    @staticmethod
+    def _get_platform_name(event: AstrMessageEvent) -> str:
+        try:
+            return event.get_platform_name() or "aiocqhttp"
+        except Exception:
+            return "aiocqhttp"
+
     def _get_session_key(self, event: AstrMessageEvent) -> str:
         """获取会话唯一标识（群聊或私聊）"""
         group_id = event.get_group_id()
@@ -334,7 +341,7 @@ class PrinterPlugin(Star):
         sender = PrintSender(
             user_id=user_id,
             nickname=event.get_sender_name(),
-            platform="aiocqhttp",
+            platform=self._get_platform_name(event),
             group_id=event.get_group_id(),
         )
         results = []
@@ -499,7 +506,7 @@ class PrinterPlugin(Star):
         sender = PrintSender(
             user_id=event.get_sender_id(),
             nickname=event.get_sender_name(),
-            platform="aiocqhttp",
+            platform=self._get_platform_name(event),
             group_id=event.get_group_id()
         )
 

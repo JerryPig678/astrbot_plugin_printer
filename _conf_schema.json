@@ -82,13 +82,13 @@
     "description": "OneBot HTTP 服务地址",
     "type": "string",
     "default": "http://127.0.0.1:3001",
-    "hint": "用于获取群文件 URL"
+    "hint": "仅 aiocqhttp(OneBot) 需要，用于获取群文件 URL 和图片兜底；官方 QQ/微信接口无需填写"
   },
   "onebot_token": {
     "description": "OneBot access token",
     "type": "string",
     "default": "",
-    "hint": "如果配置了 access_token 则填写"
+    "hint": "仅 aiocqhttp(OneBot) 需要；如果配置了 access_token 则填写"
   },
   "bot_id": {
     "description": "机器人的 QQ 号",
