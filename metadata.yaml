@@ -1,7 +1,7 @@
 name: astrbot_plugin_printer
 display_name: 打印插件
 desc: 支持通过 QQ/微信机器人远程打印图片和文档，直接调用本地 CUPS 原生双面打印
-author: 
+author: JerryPig678
 version: 1.3.0
 support_platforms:
   - aiocqhttp
