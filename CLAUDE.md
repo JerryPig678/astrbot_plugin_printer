@@ -9,12 +9,13 @@ print/
 │       ├── main.py               # 插件主逻辑
 │       ├── config.py             # 配置数据类
 │       ├── cache_manager.py      # 缓存管理
-│       ├── print_service.py      # 打印服务客户端
+│       ├── print_service.py      # 本地 CUPS 打印（lp/lpstat）
+│       ├── resource_resolver.py  # QQ/微信资源解析与本地化
 │       ├── verification.py       # 验证码管理
 │       ├── metadata.yaml         # 插件元数据（name/version/platforms）
 │       ├── _conf_schema.json     # 配置 schema（AstrBot 管理面板用）
 │       └── requirements.txt      # Python 依赖
-├── print-server/                 # 打印后端服务（独立项目）
+├── print-server/                 # 旧版 Node 后端（插件已直连本地 CUPS，不再依赖）
 └── astrbot_plugin_printer.zip    # 打包产物（自动维护）
 ```
 

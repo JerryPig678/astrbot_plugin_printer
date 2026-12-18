@@ -80,7 +80,6 @@ class CachedMessage:
 
 @dataclass
 class PrinterConfig:
-    server_url: str = "http://localhost:3000"
     enabled: bool = True
     auto_print: bool = False
     print_command: str = "打印"
@@ -105,7 +104,6 @@ class PrinterConfig:
     @classmethod
     def from_dict(cls, config: dict) -> "PrinterConfig":
         return cls(
-            server_url=config.get("server_url", "http://localhost:3000"),
             enabled=config.get("enabled", True),
             auto_print=config.get("auto_print", False),
             print_command=config.get("print_command", "打印"),

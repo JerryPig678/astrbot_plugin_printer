@@ -1,6 +1,6 @@
 """
 AstrBot 打印插件
-支持通过 QQ/微信机器人远程打印图片和文档，支持 CUPS 原生双面打印
+支持通过 QQ/微信机器人远程打印图片和文档，直接调用本地 CUPS 原生双面打印
 
 功能说明:
 1. 监听群聊/私聊消息中的图片和文件，静默缓存
@@ -8,12 +8,13 @@ AstrBot 打印插件
 3. 用户发"确认打印 N"指令执行打印
 4. LLM 可通过 list_print_cache / print_from_cache 工具触发打印
 5. LLM 触发打印需算术验证码确认（2分钟超时/3次尝试）
-6. 支持 PDF/Office 双面打印 (CUPS 原生双面)
+6. 支持 PDF/Office 双面打印 (直接调用本地 CUPS 原生双面)
 7. 支持多平台: aiocqhttp (OneBot QQ) + weixin_oc (微信个人号)
 8. 权限控制 (用户/群组白名单)
 9. 缓存机制 (5分钟内可重复打印)
 """
 import asyncio
+import os
 import time
 
 from astrbot.api import logger
@@ -23,13 +24,13 @@ from astrbot.api.star import Context, Star
 from .cache_manager import CacheManager
 from .config import (
     CachedMessage,
-    ExtractedResource,
     PrintOptions,
     PrintResourceType,
     PrintSender,
     PrinterConfig,
 )
 from .print_service import OneBotFileService, PrintService
+from .resource_resolver import ResourceResolver
 from .verification import VerificationManager
 
 
@@ -42,15 +43,21 @@ class PrinterPlugin(Star):
             cache_dir=self.cache_dir,
             cache_timeout=self.config.cache_timeout
         )
-        self.print_service = PrintService(server_url=self.config.server_url)
+        self.print_service = PrintService(
+            temp_dir=os.path.join(self.cache_dir, "spool")
+        )
         self.onebot_service = OneBotFileService(
             http_url=self.config.onebot_http_url,
             token=self.config.onebot_token
         )
+        self.resource_resolver = ResourceResolver(
+            cache_dir=os.path.join(self.cache_dir, "media"),
+            onebot_service=self.onebot_service,
+        )
         self.verification_mgr = VerificationManager()
 
         logger.info("[打印机] 打印插件已加载")
-        logger.info(f"[打印机] 后端服务地址: {self.config.server_url}")
+        logger.info("[打印机] 打印模式: 直接调用本地 CUPS (lp/lpstat)")
         logger.info(f"[打印机] 自动打印模式: {'开启' if self.config.auto_print else '关闭'}")
         logger.info(f"[打印机] 缓存目录: {self.cache_dir}")
 
@@ -122,113 +129,20 @@ class PrinterPlugin(Star):
                 comp_type = "image"
 
             if comp_type in ["image", "img"]:
-                url = None
-                filename = None
-                
-                if hasattr(component, "url") and component.url:
-                    url = component.url
-                elif hasattr(component, "file") and component.file:
-                    url = component.file
-                elif hasattr(component, "path") and component.path:
-                    url = component.path
-                
-                if hasattr(component, "name") and component.name:
-                    filename = component.name
-                elif hasattr(component, "file_name") and component.file_name:
-                    filename = component.file_name
-                elif hasattr(component, "filename") and component.filename:
-                    filename = component.filename
-                
-                if url:
-                    if not filename:
-                        if url.startswith("http"):
-                            try:
-                                from urllib.parse import urlparse, unquote
-                                parsed = urlparse(url)
-                                path = unquote(parsed.path)
-                                filename = path.split("/")[-1] or "图片"
-                            except:
-                                filename = "图片"
-                        else:
-                            filename = "图片"
-                    
-                    logger.info(f"[打印机] 发现图片: url={url[:50]}..., filename={filename}")
-                    resources.append(ExtractedResource(
-                        type=PrintResourceType.IMAGE,
-                        url=url,
-                        filename=filename
-                    ))
+                resource = await self.resource_resolver.resolve_image(component, event)
+                if resource:
+                    logger.info(
+                        f"[打印机] 已缓存图片: {resource.filename} -> {resource.url}"
+                    )
+                    resources.append(resource)
 
             elif comp_type == "file":
-                url = None
-                file_id = None
-                busid = None
-                filename = None
-                local_path = None
-
-                if hasattr(component, "url") and component.url:
-                    url = component.url
-                if hasattr(component, "file") and component.file:
-                    local_path = component.file
-                if hasattr(component, "path") and component.path:
-                    local_path = local_path or component.path
-
-                if hasattr(component, "name") and component.name:
-                    filename = component.name
-                elif hasattr(component, "file_name") and component.file_name:
-                    filename = component.file_name
-                elif hasattr(component, "filename") and component.filename:
-                    filename = component.filename
-
-                file_id = getattr(component, "file_id", None) or getattr(component, "id", None)
-                busid = getattr(component, "busid", None)
-
-                if url and (url.startswith("http") or url.startswith("file") or url.startswith("data:")):
-                    if not filename:
-                        filename = url.split("/")[-1].split("?")[0] or "文件"
-                    logger.info(f"[打印机] 发现文件: url={url[:50]}..., filename={filename}")
-                    resources.append(ExtractedResource(
-                        type=PrintResourceType.FILE,
-                        url=url,
-                        filename=filename
-                    ))
-                elif local_path:
-                    if not filename:
-                        import os as _os
-                        filename = _os.path.basename(local_path) or "文件"
-                    logger.info(f"[打印机] 发现本地文件: path={local_path}, filename={filename}")
-                    resources.append(ExtractedResource(
-                        type=PrintResourceType.FILE,
-                        url=local_path,
-                        filename=filename
-                    ))
-                elif file_id and event.get_group_id():
-                    logger.info(f"[打印机] 尝试获取文件URL, fileId: {file_id}, groupId: {event.get_group_id()}")
-                    file_url = await self.onebot_service.get_group_file_url(
-                        group_id=event.get_group_id(),
-                        file_id=file_id,
-                        busid=busid or 102
+                resource = await self.resource_resolver.resolve_file(component, event)
+                if resource:
+                    logger.info(
+                        f"[打印机] 已缓存文件: {resource.filename} -> {resource.url}"
                     )
-                    if file_url:
-                        if not filename:
-                            filename = file_url.split("/")[-1].split("?")[0] or "文件"
-                        logger.info(f"[打印机] 获取到文件URL: {file_url[:50]}..., filename={filename}")
-                        resources.append(ExtractedResource(
-                            type=PrintResourceType.FILE,
-                            url=file_url,
-                            filename=filename
-                        ))
-                    else:
-                        logger.warning(f"[打印机] 无法获取文件URL, fileId: {file_id}")
-                elif url:
-                    if not filename:
-                        filename = url.split("/")[-1].split("?")[0] or "文件"
-                    logger.info(f"[打印机] 发现文件(无http前缀): url={url[:50] if url else 'None'}..., filename={filename}")
-                    resources.append(ExtractedResource(
-                        type=PrintResourceType.FILE,
-                        url=url,
-                        filename=filename
-                    ))
+                    resources.append(resource)
 
         return resources
 
@@ -685,12 +599,14 @@ class PrinterPlugin(Star):
 
     @filter.command("测试打印服务")
     async def test_print_service(self, event: AstrMessageEvent):
-        """测试打印服务连接"""
+        """测试本地 CUPS 是否可用"""
         is_healthy = await self.print_service.health_check()
         if is_healthy:
-            yield event.plain_result("✅ 打印服务正常")
+            yield event.plain_result("✅ 本地 CUPS 正常")
         else:
-            yield event.plain_result("❌ 打印服务连接失败，请检查服务是否运行")
+            yield event.plain_result(
+                "❌ 本地 CUPS 不可用，请确认已安装 CUPS 客户端(cups-client)且打印服务已启动"
+            )
 
     @filter.command("清除打印缓存")
     async def clear_cache(self, event: AstrMessageEvent):
