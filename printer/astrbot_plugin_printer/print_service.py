@@ -92,6 +92,7 @@ class PrintService:
                 "printerName": options.printer_name,
                 "copies": options.copies,
                 "color": options.color,
+                "duplex": options.duplex,
             }
         }
 

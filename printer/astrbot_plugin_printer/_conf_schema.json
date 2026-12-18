@@ -82,7 +82,7 @@
     "description": "双面打印模式",
     "type": "bool",
     "default": true,
-    "hint": "PDF 文件自动分离奇偶页"
+    "hint": "PDF/Office 文档使用 CUPS 原生双面打印（长边翻转）"
   },
   "onebot_http_url": {
     "description": "OneBot HTTP 服务地址",

@@ -9,7 +9,6 @@ print/
 │       ├── main.py               # 插件主逻辑
 │       ├── config.py             # 配置数据类
 │       ├── cache_manager.py      # 缓存管理
-│       ├── duplex_handler.py     # 双面打印处理
 │       ├── print_service.py      # 打印服务客户端
 │       ├── verification.py       # 验证码管理
 │       ├── metadata.yaml         # 插件元数据（name/version/platforms）

@@ -29,6 +29,7 @@ class PrintOptions:
     paper_size: Optional[str] = None
     color: bool = True
     orientation: Optional[str] = None
+    duplex: bool = False
 
 
 @dataclass
@@ -75,18 +76,6 @@ class CachedMessage:
     username: Optional[str] = None
     group_id: Optional[str] = None
     message_id: str = ""
-
-
-@dataclass
-class DuplexSession:
-    session_id: str
-    user_id: str
-    group_id: Optional[str]
-    filename: str
-    total_pages: int
-    is_odd: bool
-    created_at: int
-    step: str = "waiting_even"
 
 
 @dataclass
