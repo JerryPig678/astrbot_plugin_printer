@@ -42,17 +42,19 @@ class CacheManager:
                 messages = json.load(f)
             now = int(time.time() * 1000)
             valid_messages = []
-            has_expired = False
+            expired_messages = []
             for msg in messages:
+                cached = self._dict_to_cached_message(msg)
                 if now - msg.get("timestamp", 0) <= self.cache_timeout:
-                    valid_messages.append(self._dict_to_cached_message(msg))
+                    valid_messages.append(cached)
                 else:
-                    has_expired = True
-            if has_expired:
+                    expired_messages.append(cached)
+            if expired_messages:
+                self._cleanup_messages(expired_messages)
                 if valid_messages:
                     self.save_cache(key, valid_messages)
                 else:
-                    self.clear_cache(key)
+                    self.clear_cache(key, cleanup_media=False)
             return valid_messages
         except Exception as e:
             logger.error(f"[打印机] 加载缓存失败: {e}")
@@ -77,21 +79,61 @@ class CacheManager:
 
     def remove_messages(self, key: str, indices: set) -> list:
         messages = self.load_cache(key)
+        removed = [msg for idx, msg in enumerate(messages) if idx in indices]
         updated = [msg for idx, msg in enumerate(messages) if idx not in indices]
+        self._cleanup_messages(removed)
         if not updated:
-            self.clear_cache(key)
+            self.clear_cache(key, cleanup_media=False)
         else:
             self.save_cache(key, updated)
         return updated
 
-    def clear_cache(self, key: str):
+    def clear_cache(self, key: str, cleanup_media: bool = True):
         file_path = self._get_cache_file_path(key)
         try:
+            if cleanup_media and os.path.exists(file_path):
+                try:
+                    with open(file_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    urls = [
+                        r.get("url")
+                        for msg in data
+                        for r in msg.get("resources", [])
+                    ]
+                    self._cleanup_urls(urls)
+                except Exception:
+                    pass
             if os.path.exists(file_path):
                 os.remove(file_path)
             logger.info(f"[打印机] 缓存已清除: {key}")
         except Exception as e:
             logger.error(f"[打印机] 清除缓存失败: {e}")
+
+    def _cleanup_messages(self, messages: list):
+        urls = [
+            getattr(r, "url", None)
+            for msg in messages
+            for r in getattr(msg, "resources", [])
+        ]
+        self._cleanup_urls(urls)
+
+    def _cleanup_urls(self, urls: list):
+        """只清理本插件 media 目录下的缓存文件，避免误删原始文件。"""
+        media_dir = os.path.abspath(os.path.join(self.cache_dir, "media"))
+        for raw in urls:
+            if not isinstance(raw, str) or not raw or raw.startswith("file://"):
+                continue
+            path = os.path.abspath(raw)
+            try:
+                if os.path.commonpath([media_dir, path]) != media_dir:
+                    continue
+            except ValueError:
+                continue
+            if os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
 
     def get_all_resources(self, messages: list) -> list:
         all_resources = []
